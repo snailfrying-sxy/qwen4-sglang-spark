@@ -1,92 +1,54 @@
 # Qwen4 SGLang Spark
 
-[English](README.md)
+**单台 NVIDIA DGX Spark 上的 Qwen4-35B-A3B 高速文本服务，采用原生 SGLang + DFlash2。**
 
-面向单台 NVIDIA DGX Spark（GB10）的 **Qwen4-35B-A3B 高速文本服务配置**，采用 **原生 SGLang + DFlash2**。在我们的历史单机对照中，优化版比各档实测最快的 Sparkles 配置少用 **19.7%（64K）** 和 **14.4%（128K）** 的端到端时间，同一套冻结题集得分 **316/488 对 294/488**。
+[English](README.md) · [Codex 技能](.agents/skills/qwen4-sglang-spark/SKILL.md) · [复现手册](.agents/skills/qwen4-sglang-spark/references/deployment.md)
 
-本仓库提供 ARM64 部署环境、上游启动配置、Codex 技能和 API 验收脚本。历史成绩来自另行完成验收的优化版。公开配方使用未修改的上游 SGLang 和公开权重，其 GB10 成绩有待实机测量。
+在发布实测中，优化版的 64K Prefill 达到 **9,777 tok/s**，Decode 达到 **138.97 tok/s**。相对原始 SGLang 部署，单请求冷测的端到端耗时在 **64K 下降 56.0%**、**128K 下降 54.9%**。冻结 488 题的得分从 **313 提升到 318**，传输错误为 **0**，接口检查 **8/8 通过**。
 
-## 一、历史速度、准确率与可靠性
+## 对比原始 SGLang 基座
 
-| 冷请求输入 | 历史 Sparkles 中位耗时 | 我们优化后的 SGLang + DFlash2 中位耗时 | 耗时下降 |
+| 冷请求输入 | Prefill，tok/s | Decode，tok/s | 端到端耗时 |
 | --- | ---: | ---: | ---: |
-| 65,536 token | 12.448 秒 | 9.990 秒 | 19.7% |
-| 128,000 token | 21.117 秒 | 18.084 秒 | 14.4% |
+| 64K | 3,774 → **9,777** · **2.59×** | 88.06 → **138.97** · **1.58×** | 25.881 → **11.394 秒** |
+| 128K | 4,065 → **9,740** · **2.40×** | 52.98 → **91.92** · **1.74×** | 41.922 → **18.923 秒** |
 
-每组使用单台 DGX Spark，每次并发 1 路、前缀缓存命中为零、生成 512 个 token。优化版每档 3 次。[历史 Sparkles 版本](https://github.com/devteapot/Sparkles/tree/9a055d55d8c90a4a0d7b20b21f206073223bc59e) 在 64K 跑了 2 次、128K 跑了 3 次。表中每档选用当时该输入长度实测最快的 Sparkles 配置，比较指标是端到端耗时。
+每格为 **原始部署 → 优化版**。同一台 GB10，单请求、前缀缓存零命中，生成 512 个 token，每档 3 次取中位数。对照项为原始 SGLang 部署。完整 BF16 权重需要另跑同口径实测。
 
-同一套冻结的 488 题中，优化版为 **316/488（64.75%）**，当时测试的 Sparkles 配置为 **294/488（60.25%）**，按题数计算提高 **4.51 个百分点**。优化版全程 **传输错误 0 次**。另一次发布验收中，优化版相对原始 SGLang 基座为 **318/488 对 313/488**，并通过 **8/8 接口检查**。488 题准确率评测与下方的合成 HTTP 测速使用不同工作负载。
+## 对比 Sparkles
 
-这些结果对应当时测试的版本、提示词与配置，说明优化版在这组冷缓存长文本请求上的优势。新版 Sparkles、热缓存和其他并发场景需要另行对照。
+| 冷请求输入 | Prefill，tok/s | Decode，tok/s | 端到端耗时 |
+| --- | ---: | ---: | ---: |
+| 65,536 token | 7,048.5 → **10,014.6** · **+42.1%** | 163.8 → 148.7 · −9.2% | 12.448 → **9.990 秒** · **−19.7%** |
+| 128,000 token | 7,854.6 → **9,921.1** · **+26.3%** | 106.6 → 98.2 · −7.9% | 21.117 → **18.084 秒** · **−14.4%** |
 
-## 二、原生 SGLang + DFlash2
+每格为 **历史 Sparkles → 优化后的 SGLang + DFlash2**。这是另一轮固定输入对照，速度请求重放相同的提示词 token ID，单请求、零前缀命中、512 输出。每档选取[当时测试的 Sparkles 版本](https://github.com/devteapot/Sparkles/tree/9a055d55d8c90a4a0d7b20b21f206073223bc59e)中端到端中位耗时最低的配置。Sparkles 在 64K 有 2 次样本、128K 有 3 次，优化版每档 3 次。各指标独立取中位数。Prefill 采用服务端计时，Decode 采用流式生成阶段计时。
 
-容器直接运行 SGLang 的 Qwen4 服务。公开的 RadixArk NVFP4 权重充当目标模型，公开的 DFlash2 草稿模型提供候选 token，由 SGLang 验证。GB10 通用参数可查阅 [SGLang 的 Qwen4 部署指南](https://docs.sglang.io/cookbook/autoregressive/Qwen/Qwen4-35B-A3B.md)。
+**总耗时为什么更低。** 我们在 64K 把提示词处理时间从 **9.30 秒降到 6.54 秒**，在 128K 从 **16.30 秒降到 12.90 秒**。Sparkles 两档的 Decode 吞吐都更高，但在这类长输入、固定输出的请求中，Prefill 省下的时间更多。
 
-[Dockerfile](Dockerfile) 通过 digest 固定公开的 SGLang ARM64 镜像。[compose.yaml](compose.yaml) 只读挂载模型文件，并将 API 绑定到主机回环地址。[profiles.json](profiles.json) 定义上下文和并发：
+## 准确率和稳定性
 
-| 配置 | 每请求总上下文 | 并发槽位 | 用途 |
-| --- | ---: | ---: | --- |
-| `smoke` | 8,192 | 1 | 首次启动和 API 检查 |
-| `cold-64k` | 66,560 | 1 | 65,536 输入 token，预留输出空间 |
-| `cold-128k` | 129,024 | 1 | 128,000 输入 token，预留输出空间 |
-| `text-256k` | 262,144 | 3 | 长文本服务 |
+| 冻结 488 题 | 对照组 | 优化版 | 提升 |
+| --- | ---: | ---: | ---: |
+| 发布验收，原始 SGLang | 313/488 | **318/488** | **+1.02 个百分点** |
+| 历史评测，Sparkles | 294/488 | **316/488** | **+4.51 个百分点** |
 
-并发槽位是调度上限。三路请求同时接近上下文上限时，请用实际负载验证统一内存余量。
+发布验收分项为算术 **131/300**、思考算术 **60/60**、代码 **48/48**、工具 **60/60**、长文检索 **19/20**。原始基座的长文检索为 **20/20**。速度和质量结果适用于表中标明的测试条件。
 
-## 三、部署和验收
+## 公开方案能复现什么
 
-在 Linux ARM64 DGX Spark 上准备兼容上游镜像的 NVIDIA 驱动、Docker Engine、Compose v2.30+、NVIDIA Container Toolkit 和支持 venv 的 Python 3.11+。为镜像和模型预留至少 70 GiB 磁盘空间。
+公开配方在 GB10 上直接运行 SGLang。上游 NVFP4 目标权重为缓存与运行时留出统一内存，DFlash2 提议多个候选 token 供目标模型一次验证，冷测与 256K 文本服务使用独立配置。历史优化同时改进了提示词处理和生成阶段，并通过了质量与接口验收。仓库提供可公开复现的配置和测量方法，优化版成绩与公开配方各自验收。
 
-```bash
-git clone https://github.com/snailfrying-sxy/qwen4-sglang-spark.git
-cd qwen4-sglang-spark
-nvidia-smi
-docker compose version
-python3 -m venv .venv
-.venv/bin/python -m pip install 'huggingface_hub>=1,<2'
-.venv/bin/python scripts/fetch-models.py
-docker compose build
-docker compose up -d --no-build
-docker compose logs -f qwen4
-```
+| 能力 | Codex 技能提供的流程 |
+| --- | --- |
+| 原生 Linux ARM64 | 使用支持 Qwen4 的 SGLang 环境，通过同一组配置启动，也可导出完整命令手动配置 |
+| 容器 | 在固定的上游 SGLang 镜像中复用同一启动器和配置 |
+| 验收 | 验证对话接口，逐次核对 64K/128K 输入、512 输出和零缓存命中，保存 3 次样本和中位数 |
 
-看到 SGLang 开始监听后，按 Ctrl+C 退出日志查看，再检查对话：
+## 用技能复现
 
-```bash
-python3 scripts/verify.py smoke
-```
+在 Codex 中打开项目，告诉它 **用 `$qwen4-sglang-spark` 在我的 Spark 上原生或通过 Docker 复现 64K 冷测**。[技能](.agents/skills/qwen4-sglang-spark/SKILL.md)包含依赖检查、启动和取证。公开启动器和验收脚本已通过本地命令检查和模拟 API 测试，GB10 实机性能有待复测。
 
-切换冷测配置后，等新容器就绪再执行验证：
+感谢 [Sparkles](https://github.com/devteapot/Sparkles) 作者与贡献者提供 GB10 推理引擎、性能报告和对照参考。公开配方使用 [SGLang](https://docs.sglang.io/cookbook/autoregressive/Qwen/Qwen4-35B-A3B.md)、[Qwen](https://huggingface.co/Qwen/Qwen4-35B-A3B) 和 [RadixArk](https://huggingface.co/RadixArk) 的运行时与模型资产。
 
-```bash
-SPARK_PROFILE=cold-64k docker compose up -d --no-build
-python3 scripts/verify.py cold-64k --output results/cold-64k.json
-
-SPARK_PROFILE=cold-128k docker compose up -d --no-build
-python3 scripts/verify.py cold-128k --output results/cold-128k.json
-docker compose down
-```
-
-验收脚本使用合成文本和服务端 tokenizer。它检查输入长度、512 个实际输出 token、显式的零缓存命中以及完整的 SSE 响应。每档保留 3 次样本和中位数。首段可见文本耗时和流式吞吐由客户端测量，前者包含网络与服务开销，后者以最终用量事件作为结束点。请和 JSON 一起保存镜像 ID、`models/revisions.json`、配置、GPU 和驱动版本。
-
-长文本服务使用 `SPARK_PROFILE=text-256k docker compose up -d --no-build`。如需保留已有服务，另设 Compose 项目和空闲的 `SPARK_PORT`，并核对内存。其他机器可通过 SSH 隧道访问本机 API。
-
-## 四、致谢与许可
-
-感谢 [Sparkles](https://github.com/devteapot/Sparkles) 的作者及贡献者。他们公开的 GB10 推理引擎、部署说明与测量方法为本项目提供了对照和文档参考。也感谢 [SGLang](https://github.com/sgl-project/sglang)、[Qwen](https://github.com/QwenLM) 与 RadixArk 提供公开运行时和模型。
-
-仓库自编内容采用 [MIT + NO CLAUDE（MITNC-1.0）源码公开许可证](LICENSE)，第 2 条定义排除对象与用途。上游依赖各自适用其原有条款。
-
-- [SGLang 公开镜像](https://hub.docker.com/r/lmsysorg/sglang)
-- [Qwen4-35B-A3B NVFP4 目标模型](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)
-- [DFlash2 草稿模型](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)
-- [MITNC-1.0 冻结原文](https://github.com/the-shop/mitnc/blob/v1.1/versions/MITNC-1.0/LICENSE)
-
-## 从 Codex 开始
-
-在仓库中打开 Codex，通过 [`$qwen4-sglang-spark` 技能](.agents/skills/qwen4-sglang-spark/SKILL.md) 启动公开运行时、验证 API 并记录冷测结果：
-
-> 使用 $qwen4-sglang-spark 在我的 DGX Spark 上启动 smoke 配置并验证对话 API，然后跑 64K 冷测并保存 JSON。
-
-本次发布已完成配置与模拟 API 检查。请在 GB10 上运行技能，得到你自己机器上的实测结果。
+仓库自编文件适用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE) 源码公开许可证。上游组件适用各自条款。

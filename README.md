@@ -1,92 +1,54 @@
 # Qwen4 SGLang Spark
 
-[中文](README.zh-CN.md)
+**High-speed Qwen4-35B-A3B text serving on one NVIDIA DGX Spark, using native SGLang + DFlash2.**
 
-A high-speed **Qwen4-35B-A3B** text-serving recipe for one NVIDIA DGX Spark (GB10), using **native SGLang + DFlash2**. In our recorded single-Spark comparison, the optimized deployment cut cold end-to-end latency by **19.7% at 64K** and **14.4% at 128K** against the fastest Sparkles configurations we tested in each group. It scored **316/488 vs. 294/488** on the same fixed evaluation set.
+[中文](README.zh-CN.md) · [Codex skill](.agents/skills/qwen4-sglang-spark/SKILL.md) · [Deployment reference](.agents/skills/qwen4-sglang-spark/references/deployment.md)
 
-The public checkout provides the ARM64 environment, upstream launch profiles, a Codex skill, and an API verifier. The historical measurements used a separately qualified optimized deployment. The public recipe uses unmodified upstream SGLang and publicly available weights. Its own GB10 results are pending.
+In our release measurements, the optimized deployment reached **9,777 prefill tok/s** and **138.97 decode tok/s** at 64K. It cut cold end-to-end latency by **56.0% at 64K** and **54.9% at 128K** against the original SGLang deployment. The fixed 488-case score went from **313 to 318**, with **zero transport errors** and **8/8 interface checks**.
 
-## 1. Historical speed, accuracy, and reliability
+## Performance against the original SGLang baseline
 
-| Cold input | Historical Sparkles median | Our optimized SGLang + DFlash2 median | Less wall time |
+| Cold input | Prefill, tok/s | Decode, tok/s | End to end |
 | --- | ---: | ---: | ---: |
-| 65,536 tokens | 12.448 s | 9.990 s | 19.7% |
-| 128,000 tokens | 21.117 s | 18.084 s | 14.4% |
+| 64K | 3,774 → **9,777** · **2.59×** | 88.06 → **138.97** · **1.58×** | 25.881 → **11.394 s** |
+| 128K | 4,065 → **9,740** · **2.40×** | 52.98 → **91.92** · **1.74×** | 41.922 → **18.923 s** |
 
-One DGX Spark per run, one request in flight, zero prefix-cache hits, and 512 output tokens. The optimized deployment used three runs per length. The historical [Sparkles revision](https://github.com/devteapot/Sparkles/tree/9a055d55d8c90a4a0d7b20b21f206073223bc59e) used two runs at 64K and three at 128K. Each row uses the fastest measured Sparkles configuration for its input length from that comparison. The metric is end-to-end wall time.
+Each cell reads **original → optimized**. Runs used the same GB10 host, one request in flight, zero prefix-cache hits, and 512 output tokens. Rates and wall times are medians over three runs per input length. The reference here is the original SGLang deployment. A full BF16 checkpoint comparison requires a separate run.
 
-On the fixed 488-case suite, the matched aggregate scores were **316/488 (64.75%)** for the optimized profile and **294/488 (60.25%)** for the tested Sparkles configurations, a gain of **4.51 percentage points** based on the counts. The optimized run had **zero transport errors**. A separate release validation against the original SGLang baseline reported **318/488 vs. 313/488** and **8/8 interface checks**. The 488-case accuracy suite and the synthetic HTTP benchmark below are different workloads.
+## Performance against Sparkles
 
-These results describe the versions, prompts, and settings we tested. They establish an advantage for this cold long-context workload. Current Sparkles releases, warm caching, and other concurrency or workloads need their own comparison.
+| Cold input | Prefill, tok/s | Decode, tok/s | End to end |
+| --- | ---: | ---: | ---: |
+| 65,536 tokens | 7,048.5 → **10,014.6** · **+42.1%** | 163.8 → 148.7 · −9.2% | 12.448 → **9.990 s** · **−19.7%** |
+| 128,000 tokens | 7,854.6 → **9,921.1** · **+26.3%** | 106.6 → 98.2 · −7.9% | 21.117 → **18.084 s** · **−14.4%** |
 
-## 2. Native SGLang + DFlash2
+Each cell reads **historical Sparkles → optimized SGLang + DFlash2**. This was a separate fixed-input comparison, with matched prompt token IDs, one request in flight, no prefix hits, and 512 output tokens. We selected Sparkles' lowest measured median wall time for each length at the [tested revision](https://github.com/devteapot/Sparkles/tree/9a055d55d8c90a4a0d7b20b21f206073223bc59e). Sparkles had two samples at 64K and three at 128K. SGLang had three per length. Each metric is summarized separately. Prefill uses server timing. Decode uses the streamed generation interval.
 
-The container runs SGLang's Qwen4 server directly. The public RadixArk NVFP4 checkpoint is the target model, and the public DFlash2 checkpoint supplies the draft tokens for SGLang to verify. [The upstream Qwen4 cookbook](https://docs.sglang.io/cookbook/autoregressive/Qwen/Qwen4-35B-A3B.md) documents this configuration for GB10.
+**Why the total is lower.** Our faster prefill reduced prompt processing from **9.30 to 6.54 s** at 64K and from **16.30 to 12.90 s** at 128K. That saved more time than Sparkles gained during decode on these long-input, fixed-output requests. Sparkles led on decode throughput in both rows.
 
-[Dockerfile](Dockerfile) pins the public SGLang ARM64 image by digest. [compose.yaml](compose.yaml) mounts model assets read-only and binds the API to the host's loopback interface. [profiles.json](profiles.json) supplies the context and request limits:
+## Quality and reliability
 
-| Profile | Total context per request | Request slots | Use |
-| --- | ---: | ---: | --- |
-| `smoke` | 8,192 | 1 | First launch and API check |
-| `cold-64k` | 66,560 | 1 | 65,536 input tokens plus output headroom |
-| `cold-128k` | 129,024 | 1 | 128,000 input tokens plus output headroom |
-| `text-256k` | 262,144 | 3 | Long-text serving |
+| Frozen 488-case evaluation | Reference | Optimized | Change |
+| --- | ---: | ---: | ---: |
+| Release validation vs. original SGLang | 313/488 | **318/488** | **+1.02 pp** |
+| Historical evaluation vs. Sparkles | 294/488 | **316/488** | **+4.51 pp** |
 
-The slot count is a scheduling limit. Test your workload and unified-memory headroom before relying on three simultaneous requests near the context limit.
+The release validation scored **131/300** on arithmetic, **60/60** on reasoning arithmetic, **48/48** on code, **60/60** on tool use, and **19/20** on long-context retrieval. The original baseline scored **20/20** on retrieval. The published measurements cover single-Spark cold text requests and the stated evaluation suites.
 
-## 3. Deploy and verify
+## What the project reproduces
 
-On a Linux ARM64 DGX Spark, install a driver compatible with the upstream SGLang image, Docker Engine, Compose v2.30+, NVIDIA Container Toolkit, and Python 3.11+ with venv support. Allow at least 70 GiB of free disk for the image and assets.
+The public recipe runs Qwen4 directly in SGLang on GB10. It uses an upstream NVFP4 target to keep the model and runtime within unified memory, a DFlash2 draft to propose several tokens per verification step, and separate profiles for cold C1 measurements and 256K text serving. The optimized benchmark results reflect work on both the prompt-processing and generation stages, followed by accuracy and API checks. This repository publishes the public configuration and measurement procedure. The optimized benchmark build and public recipe have separate validation records.
 
-```bash
-git clone https://github.com/snailfrying-sxy/qwen4-sglang-spark.git
-cd qwen4-sglang-spark
-nvidia-smi
-docker compose version
-python3 -m venv .venv
-.venv/bin/python -m pip install 'huggingface_hub>=1,<2'
-.venv/bin/python scripts/fetch-models.py
-docker compose build
-docker compose up -d --no-build
-docker compose logs -f qwen4
-```
+| Capability | Included in the skill |
+| --- | --- |
+| Native Linux ARM64 | Use a Qwen4-capable SGLang environment, launch with the same profiles, or print the exact command for manual configuration |
+| Container | Use the same launcher and profiles with a pinned upstream SGLang image |
+| Verification | Check the chat API, confirm exact 64K/128K input and 512 output tokens, reject cache hits, and save all three samples with medians |
 
-Once SGLang is listening, exit the log viewer with Ctrl+C and run:
+## Use the skill
 
-```bash
-python3 scripts/verify.py smoke
-```
+Open the checkout in Codex and ask it to **use `$qwen4-sglang-spark` to reproduce the 64K cold test on your Spark, natively or with Docker**. The [skill](.agents/skills/qwen4-sglang-spark/SKILL.md) covers environment checks, launch, and evidence collection. The public launcher and verifier passed local contract and simulated API checks. Public-recipe GB10 performance is pending.
 
-For each cold profile, wait for the new service to be ready after switching:
+Thanks to the [Sparkles authors and contributors](https://github.com/devteapot/Sparkles) for the GB10 engine, its benchmark presentation, and the comparison reference. The public runtime and assets come from [SGLang](https://docs.sglang.io/cookbook/autoregressive/Qwen/Qwen4-35B-A3B.md), [Qwen](https://huggingface.co/Qwen/Qwen4-35B-A3B), and [RadixArk](https://huggingface.co/RadixArk).
 
-```bash
-SPARK_PROFILE=cold-64k docker compose up -d --no-build
-python3 scripts/verify.py cold-64k --output results/cold-64k.json
-
-SPARK_PROFILE=cold-128k docker compose up -d --no-build
-python3 scripts/verify.py cold-128k --output results/cold-128k.json
-docker compose down
-```
-
-The verifier uses synthetic inputs and the server tokenizer. It requires exactly the requested input length, exactly 512 generated tokens, explicit zero cached tokens, and a complete SSE stream. It records three samples and their medians. First visible text and stream rates are client measurements. First-text throughput includes network and serving overhead, and the output rate ends at the final usage event. Preserve the image ID, `models/revisions.json`, the selected profile, and GPU and driver versions with the resulting JSON.
-
-For long-text serving, run `SPARK_PROFILE=text-256k docker compose up -d --no-build`. To keep an existing service running, select a separate Compose project, set an unused `SPARK_PORT`, and check memory headroom. To reach the loopback API from another computer, use an SSH tunnel.
-
-## 4. Acknowledgments and license
-
-Thank you to the [Sparkles authors and contributors](https://github.com/devteapot/Sparkles). Their GB10 engine, public deployment documentation, and benchmark reporting gave this project a useful comparison and documentation reference. Thanks also to [SGLang](https://github.com/sgl-project/sglang), [Qwen](https://github.com/QwenLM), and RadixArk for the public runtime and model assets.
-
-Original files in this repository use the source-available [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). See Section 2 for the excluded parties and uses. Each upstream component retains its own terms.
-
-- [Public SGLang image](https://hub.docker.com/r/lmsysorg/sglang)
-- [Qwen4-35B-A3B NVFP4 target](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4)
-- [DFlash2 draft](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)
-- [Frozen MITNC-1.0 text](https://github.com/the-shop/mitnc/blob/v1.1/versions/MITNC-1.0/LICENSE)
-
-## Start with Codex
-
-Open the repository in Codex. The [`$qwen4-sglang-spark` skill](.agents/skills/qwen4-sglang-spark/SKILL.md) can guide you through enabling the public runtime, checking the short chat endpoint, and recording your first cold result:
-
-> Use $qwen4-sglang-spark to start the smoke profile on my DGX Spark, verify the chat API, then run the cold 64K benchmark and save its JSON.
-
-This release has been checked against the documented configuration and a simulated API. Run the skill on a GB10 to measure the public recipe on your host.
+Project files use the source-available [MIT + NO CLAUDE (MITNC-1.0)](LICENSE) license. Upstream components retain their own terms.

@@ -1,28 +1,44 @@
-"""Start upstream SGLang with a public DGX Spark profile."""
+"""Launch native SGLang on DGX Spark using the public profiles."""
 
+import argparse
 import json
 import os
 from pathlib import Path
+import shlex
 import sys
 
 
+ROOT = Path(__file__).resolve().parents[1]
+PROFILES = json.loads((ROOT / "profiles.json").read_text(encoding="utf-8"))
+
+
 def main():
-    profiles = json.loads(Path(__file__).with_name("profiles.json").read_text(encoding="utf-8"))
-    name = os.environ.get("SPARK_PROFILE", "smoke")
-    if name not in profiles:
-        raise SystemExit(f"Unknown profile {name!r}. Choose from {', '.join(profiles)}.")
-    profile = profiles[name]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", choices=PROFILES)
+    parser.add_argument("--models-dir", type=Path, default=ROOT / "models")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--print-command", action="store_true", help="Show the launch command without starting the server")
+    args = parser.parse_args()
+    name = args.profile or os.environ.get("SPARK_PROFILE", "smoke")
+    if name not in PROFILES:
+        parser.error(f"unknown profile {name!r}; choose from {', '.join(PROFILES)}")
+    if not 1 <= args.port <= 65535:
+        parser.error("choose a port from 1 to 65535")
+    profile = PROFILES[name]
 
-    target = Path("/models/target")
-    draft = Path("/models/draft")
-    for directory in (target, draft):
-        if not (directory / "config.json").is_file() or not any(directory.glob("*.safetensors")):
-            raise SystemExit(f"Missing model assets in {directory}. Run scripts/fetch-models.py.")
+    models = args.models_dir.resolve()
+    target = models / "target"
+    draft = models / "draft"
+    if not args.print_command:
+        for directory in (target, draft):
+            if not (directory / "config.json").is_file() or not any(directory.glob("*.safetensors")):
+                parser.error(f"missing model assets in {directory}; run scripts/fetch-models.py")
 
-    args = [
+    command = [
         sys.executable, "-m", "sglang.launch_server",
         "--model-path", str(target), "--trust-remote-code", "--tp-size", "1",
-        "--served-model-name", "qwen4-35b-a3b", "--host", "0.0.0.0", "--port", "8080",
+        "--served-model-name", "qwen4-35b-a3b", "--host", args.host, "--port", str(args.port),
         "--context-length", str(profile["context_tokens"]),
         "--max-running-requests", str(profile["max_concurrent"]),
         "--cuda-graph-max-bs-decode", str(profile["max_concurrent"]),
@@ -38,8 +54,11 @@ def main():
         "--speculative-use-block-verification", "--enable-cache-report",
     ]
     if "prompt_tokens" in profile:
-        args.append("--disable-radix-cache")
-    os.execv(sys.executable, args)
+        command.append("--disable-radix-cache")
+    if args.print_command:
+        print(shlex.join(command))
+    else:
+        os.execv(sys.executable, command)
 
 
 if __name__ == "__main__":
