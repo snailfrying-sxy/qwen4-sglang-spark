@@ -1,0 +1,6 @@
+{
+  "smoke": {"context_tokens": 8192, "max_concurrent": 1},
+  "cold-64k": {"context_tokens": 66560, "max_concurrent": 1, "prompt_tokens": 65536},
+  "cold-128k": {"context_tokens": 129024, "max_concurrent": 1, "prompt_tokens": 128000},
+  "text-256k": {"context_tokens": 262144, "max_concurrent": 3}
+}

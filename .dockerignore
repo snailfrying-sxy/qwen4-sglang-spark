@@ -1,0 +1,6 @@
+*
+!Dockerfile
+!LICENSE
+!profiles.json
+!scripts/
+!scripts/serve.py

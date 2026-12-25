@@ -1,0 +1,7 @@
+/models/
+/results/
+/.env
+__pycache__/
+*.py[cod]
+/.venv/
+/.idea/
